@@ -94,6 +94,18 @@ export class GitPanelApi {
     return post<OpResult>('/git-panel/commit', { path, message })
   }
 
+  stageFile(path: string, file: string) {
+    return post<OpResult>('/git-panel/stage', { path, file })
+  }
+
+  unstageFile(path: string, file: string) {
+    return post<OpResult>('/git-panel/unstage', { path, file })
+  }
+
+  stageAll(path: string) {
+    return post<OpResult>('/git-panel/stage-all', { path })
+  }
+
   push(path: string) {
     return post<OpResult>('/git-panel/push', { path })
   }

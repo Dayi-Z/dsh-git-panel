@@ -90,6 +90,11 @@ const STYLE = `
 .dsh-gp-changes-pre { max-height:220px; overflow:auto; font-size:11px; line-height:1.5; padding:6px;
   white-space:pre; color:var(--fg); margin:0; }
 .dsh-gp-changes-empty { padding:8px; font-size:11px; color:var(--muted); }
+.dsh-gp-mini { padding:0 6px; font-size:11px; line-height:16px; }
+.dsh-gp-flash { animation:dsh-gp-flashPulse 1.2s ease-in-out 2; }
+@keyframes dsh-gp-flashPulse { 0%,100%{ color:var(--muted); } 50%{ color:var(--current); } }
+.dsh-gp-changes-code.staged { color:var(--current); }
+.dsh-gp-changes-code.untracked { color:var(--accent); }
 .dsh-gp-empty { padding:20px 10px; text-align:center; color:var(--muted); }
 .dsh-gp-warn { flex:1; display:flex; align-items:center; justify-content:center;
   padding:24px; text-align:center; color:#9a6700; font-size:12px; line-height:1.7; }
@@ -672,9 +677,95 @@ export function GitPanel(props: { sessionPath: string; api: GitPanelApi }): Reac
     setDiffState({ file, content: result.ok ? result.value.output : result.error?.message ?? '', busy: false })
   }, [path, api])
 
+  /** porcelain 双字母状态码解析：code[0]=staged 位，code[1]=unstaged 位。 */
+  const classifyCode = useCallback((code: string): { staged: boolean; unstaged: boolean; untracked: boolean } => {
+    // "??"= untracked；" M"/"M "=单侧；"MM"=双侧；"R"/"A" 等单字母(short)视为 staged-only。
+    if (code === '??') return { staged: false, unstaged: true, untracked: true }
+    const s = code[0] === ' ' || code[0] === undefined ? '' : code[0]
+    const u = code[1] === ' ' || code[1] === undefined ? '' : code[1]
+    return { staged: s !== '' && s !== '?', unstaged: u !== '' && u !== '?', untracked: false }
+  }, [])
+
+  /** 暂存 / 取消暂存单个文件，成功后刷新状态。 */
+  const runStage = useCallback(async (action: 'stage' | 'unstage', file: string): Promise<void> => {
+    if (!path || busy) return
+    setBusy(true)
+    setMessage(null)
+    const result = action === 'stage' ? await api.stageFile(path, file) : await api.unstageFile(path, file)
+    setBusy(false)
+    if (result.ok) {
+      setMessage({ text: result.value.output || (action === 'stage' ? 'staged' : 'unstaged'), kind: 'ok' })
+      void refreshStatus()
+    } else {
+      setMessage({ text: result.error.message, kind: 'err' })
+    }
+  }, [path, api, busy, refreshStatus])
+
+  /** 显式暂存全部（git add -A）——不再隐式执行。 */
+  const runStageAll = useCallback(async (): Promise<void> => {
+    if (!path || busy) return
+    setBusy(true)
+    setMessage(null)
+    const result = await api.stageAll(path)
+    setBusy(false)
+    if (result.ok) {
+      setMessage({ text: result.value.output || 'staged all', kind: 'ok' })
+      void refreshStatus()
+    } else {
+      setMessage({ text: result.error.message, kind: 'err' })
+    }
+  }, [path, api, busy, refreshStatus])
+
   useEffect(() => {
     void refreshStatus()
   }, [refreshStatus])
+
+  // ---- 实时监控：轮询工作区状态（3s）。轻量（单次 porcelain），面板开着时
+  // 才跑；写操作进行中跳过，避免和正在执行的 git 打架。
+  const prevChangeCount = useRef(0)
+  const [flashChange, setFlashChange] = useState(false)
+  const flashTimer = useRef(0)
+  const pollStartedAt = useRef(0)
+  useEffect(() => {
+    if (!path) return
+    const id = window.setInterval(() => {
+      if (busy) return
+      void refreshStatus().then(() => {
+        // 变更集合与上次不同 → 短暂高亮计数徽标，让"正在被修改"一目了然。
+        if (changesRef.current.length !== prevChangeCount.current) {
+          prevChangeCount.current = changesRef.current.length
+          setFlashChange(true)
+          window.clearTimeout(flashTimer.current)
+          flashTimer.current = window.setTimeout(() => setFlashChange(false), 2500)
+        }
+      })
+    }, 3000)
+    return () => {
+      window.clearInterval(id)
+      window.clearTimeout(flashTimer.current)
+    }
+  }, [path, busy, refreshStatus])
+
+  // refreshStatus 的最新结果存到一个 ref 里，供轮询回调读取（闭包内不重跑）。
+  const changesRef = useRef<Array<{ code: string; file: string }>>([])
+  useEffect(() => { changesRef.current = changes }, [changes])
+
+  // diff 打开时：轮询中若该文件仍在变更列表里，自动重新拉取 diff（3s 节流），
+  // 让"正在写的文件"的差异实时跟上。
+  const lastDiffRefresh = useRef(0)
+  useEffect(() => {
+    if (!diffState || diffState.busy || diffState.file === '') return
+    const file = diffState.file
+    const id = window.setInterval(() => {
+      const stillChanged = changesRef.current.some((c) => c.file === file)
+      if (!stillChanged) return
+      const now = Date.now()
+      if (now - lastDiffRefresh.current < 3000) return
+      lastDiffRefresh.current = now
+      void loadDiff(file)
+    }, 3000)
+    return () => window.clearInterval(id)
+  }, [diffState, loadDiff])
 
   const runWrite = useCallback(async (action: 'commit' | 'push' | 'stash-push' | 'stash-pop', extra?: string): Promise<void> => {
     if (!path || busy) return
@@ -889,25 +980,52 @@ export function GitPanel(props: { sessionPath: string; api: GitPanelApi }): Reac
             onClick={() => void runWrite('push')}>{t('write.push')}</button>
         </div>
         <div className="dsh-gp-write-row">
+          <button className="dsh-gp-btn" disabled={busy} onClick={() => void runStageAll()}
+            title={t('write.stageAll.title')}>{t('write.stageAll')}</button>
           <button className="dsh-gp-btn" disabled={busy}
             onClick={() => void runWrite('stash-push')}>{t('write.stash')}</button>
           <button className="dsh-gp-btn" disabled={busy}
             onClick={() => void runWrite('stash-pop')}>{t('write.stashPop')}</button>
           <button className="dsh-gp-btn" disabled={busy} onClick={() => void refreshStatus()}>{t('write.status')}</button>
-          <span className="dsh-gp-write-status" title={statusText}>{statusText.split('\n')[0] ?? ''}</span>
+          <span className={`dsh-gp-write-status${flashChange ? ' dsh-gp-flash' : ''}`} title={statusText}>
+            {statusText.split('\n')[0] ?? ''}
+          </span>
         </div>
         {stashText !== '' ? <div className="dsh-gp-write-stash">{stashText}</div> : null}
         {changes.length > 0 ? (
           <div className="dsh-gp-changes">
-            <div className="dsh-gp-changes-head">{t('changes.title')} ({changes.length})</div>
+            <div className={`dsh-gp-changes-head${flashChange ? ' dsh-gp-flash' : ''}`}>
+              {t('changes.title')} ({changes.length})
+            </div>
             <div className="dsh-gp-changes-list">
-              {changes.map((c) => (
-                <div key={c.file} className="dsh-gp-changes-item"
-                  onClick={() => void loadDiff(c.file)}>
-                  <span className="dsh-gp-changes-code">{c.code}</span>
-                  <span className="dsh-gp-changes-file">{c.file}</span>
-                </div>
-              ))}
+              {changes.map((c) => {
+                const cls = classifyCode(c.code)
+                return (
+                  <div key={c.file} className="dsh-gp-changes-item">
+                    <span
+                      className={`dsh-gp-changes-code ${cls.staged ? ' staged' : ''} ${cls.untracked ? ' untracked' : ''}`}
+                      title={c.code}>
+                      {c.code}
+                    </span>
+                    <span className="dsh-gp-changes-file"
+                      onClick={() => void loadDiff(c.file)}
+                      title={t('changes.openDiff')}>
+                      {c.file}
+                    </span>
+                    <span style={{ marginLeft: 'auto' }}>
+                      {cls.staged ? (
+                        <button type="button" className="dsh-gp-btn dsh-gp-mini"
+                          onClick={() => void runStage('unstage', c.file)}
+                          title={t('changes.unstage')}>−</button>
+                      ) : (
+                        <button type="button" className="dsh-gp-btn dsh-gp-mini"
+                          onClick={() => void runStage('stage', c.file)}
+                          title={t('changes.stage')}>+</button>
+                      )}
+                    </span>
+                  </div>
+                )
+              })}
             </div>
             {diffState !== null ? (
               <div className="dsh-gp-changes-diff">

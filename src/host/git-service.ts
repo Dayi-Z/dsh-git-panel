@@ -303,22 +303,56 @@ export class GitService {
     return { ok: true, output: run.stdout.trim() }
   }
 
-  /** 提交全部变更（git add -A + git commit -m）。 */
+  /** 提交已暂存变更（git commit -m，绝不做隐式 add -A）。 */
   async commit(path: string, message: string): Promise<OpResult> {
     const canonical = await this.requireWorkspace(path)
     const clean = message.trim()
     if (clean === '') {
       return { ok: false, output: '', error: { code: 'empty-message', message: 'commit message 不能为空' } }
     }
-    const addRun = await this.runner.run(['add', '-A'], canonical)
-    if (addRun.exitCode !== 0) {
-      return { ok: false, output: addRun.stdout, error: { code: 'add-failed', message: addRun.stderr.trim() || 'git add failed' } }
-    }
     const commitRun = await this.runner.run(['commit', '-m', clean], canonical)
     if (commitRun.exitCode !== 0) {
       return { ok: false, output: commitRun.stdout, error: { code: 'commit-failed', message: commitRun.stderr.trim() || 'git commit failed' } }
     }
     return { ok: true, output: commitRun.stdout.trim() }
+  }
+
+  /** 显式暂存全部变更（git add -A）——由 UI 上的"暂存全部"触发，不再隐式执行。 */
+  async stageAll(path: string): Promise<OpResult> {
+    const canonical = await this.requireWorkspace(path)
+    const run = await this.runner.run(['add', '-A'], canonical)
+    if (run.exitCode !== 0) {
+      return { ok: false, output: run.stdout, error: { code: 'add-failed', message: run.stderr.trim() || 'git add -A failed' } }
+    }
+    return { ok: true, output: run.stdout.trim() }
+  }
+
+  /** 暂存单个文件（git add -- <file>）。 */
+  async stageFile(path: string, file: string): Promise<OpResult> {
+    const canonical = await this.requireWorkspace(path)
+    const clean = file.trim()
+    if (clean === '' || clean.startsWith('/') || clean === '..' || clean.includes('/../')) {
+      return { ok: false, output: '', error: { code: 'invalid-file', message: '非法文件路径' } }
+    }
+    const run = await this.runner.run(['add', '--', clean], canonical)
+    if (run.exitCode !== 0) {
+      return { ok: false, output: run.stdout, error: { code: 'add-failed', message: run.stderr.trim() || 'git add failed' } }
+    }
+    return { ok: true, output: run.stdout.trim() }
+  }
+
+  /** 取消暂存单个文件（git reset HEAD -- <file>）。 */
+  async unstageFile(path: string, file: string): Promise<OpResult> {
+    const canonical = await this.requireWorkspace(path)
+    const clean = file.trim()
+    if (clean === '' || clean.startsWith('/') || clean === '..' || clean.includes('/../')) {
+      return { ok: false, output: '', error: { code: 'invalid-file', message: '非法文件路径' } }
+    }
+    const run = await this.runner.run(['reset', 'HEAD', '--', clean], canonical)
+    if (run.exitCode !== 0) {
+      return { ok: false, output: run.stdout, error: { code: 'reset-failed', message: run.stderr.trim() || 'git reset failed' } }
+    }
+    return { ok: true, output: run.stdout.trim() }
   }
 
   /** 推送当前分支到上游（git push）。 */
