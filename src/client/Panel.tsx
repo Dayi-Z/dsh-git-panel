@@ -95,6 +95,20 @@ const STYLE = `
 @keyframes dsh-gp-flashPulse { 0%,100%{ color:var(--muted); } 50%{ color:var(--current); } }
 .dsh-gp-changes-code.staged { color:var(--current); }
 .dsh-gp-changes-code.untracked { color:var(--accent); }
+/* 状态摘要 chips：staged/unstaged/untracked 一眼可辨 */
+.dsh-gp-status-chips { display:flex; gap:4px; align-items:center; margin-left:auto; }
+.dsh-gp-chip { font-size:10px; padding:1px 7px; border-radius:9px; border:1px solid var(--border); color:var(--muted); white-space:nowrap; }
+.dsh-gp-chip.staged { color:var(--current); border-color:var(--current); }
+.dsh-gp-chip.unstaged { color:var(--accent); border-color:var(--accent); }
+.dsh-gp-chip.untracked { color:#e2a336; border-color:#e2a336; }
+.dsh-gp-chip.clean { color:var(--current); border-color:var(--current); }
+/* 变更分组标题 */
+.dsh-gp-changes-group { margin-bottom:6px; }
+.dsh-gp-changes-group .dsh-gp-changes-head { padding:3px 8px; background:var(--panel-bg); border-radius:4px; }
+/* diff 行级着色 */
+.dsh-gp-diff-add { background:rgba(63,185,80,0.14); color:var(--current); }
+.dsh-gp-diff-del { background:rgba(248,81,73,0.12); color:var(--danger); }
+.dsh-gp-diff-hunk { color:var(--accent); opacity:0.85; }
 .dsh-gp-empty { padding:20px 10px; text-align:center; color:var(--muted); }
 .dsh-gp-warn { flex:1; display:flex; align-items:center; justify-content:center;
   padding:24px; text-align:center; color:#9a6700; font-size:12px; line-height:1.7; }
@@ -669,6 +683,21 @@ export function GitPanel(props: { sessionPath: string; api: GitPanelApi }): Reac
     setChanges(list)
   }, [path, api])
 
+  /** porcelain 行按双字母码分为三组（VS Code 风格），供渲染使用。 */
+  const groups = useMemo(() => {
+    const staged: Array<{ code: string; file: string }> = []
+    const unstaged: Array<{ code: string; file: string }> = []
+    const untracked: Array<{ code: string; file: string }> = []
+    for (const c of changes) {
+      if (c.code === '??') { untracked.push(c); continue }
+      const s = c.code[0] ?? ' '
+      const u = c.code[1] ?? ' '
+      if (s !== ' ') staged.push(c)
+      if (u !== ' ') unstaged.push(c)
+    }
+    return { staged, unstaged, untracked }
+  }, [changes])
+
   /** 加载某文件的 diff。 */
   const loadDiff = useCallback(async (file: string): Promise<void> => {
     if (!path) return
@@ -897,6 +926,7 @@ export function GitPanel(props: { sessionPath: string; api: GitPanelApi }): Reac
     <div className="dsh-gp-head">
       <span>{t('panel.title')}</span>
       <span style={{ color: 'var(--muted)', fontWeight: 400, fontSize: 11 }}>{repoName}</span>
+      {branches?.current ? <span className="dsh-gp-badge current" title={t('badge.current')}>{branches.current}</span> : null}
       <span className="spacer" />
       <button className="dsh-gp-btn" disabled={loading || busy} onClick={() => void load()} title={t('op.refresh')}>
         <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor"
@@ -986,47 +1016,58 @@ export function GitPanel(props: { sessionPath: string; api: GitPanelApi }): Reac
             onClick={() => void runWrite('stash-push')}>{t('write.stash')}</button>
           <button className="dsh-gp-btn" disabled={busy}
             onClick={() => void runWrite('stash-pop')}>{t('write.stashPop')}</button>
-          <button className="dsh-gp-btn" disabled={busy} onClick={() => void refreshStatus()}>{t('write.status')}</button>
-          <span className={`dsh-gp-write-status${flashChange ? ' dsh-gp-flash' : ''}`} title={statusText}>
-            {statusText.split('\n')[0] ?? ''}
+          <span style={{ marginLeft: 'auto' }} />
+          <span className={`dsh-gp-status-chips${flashChange ? ' dsh-gp-flash' : ''}`} title={statusText}>
+            {groups.staged.length > 0 ? <span className="dsh-gp-chip staged">{t('changes.group.staged')} {groups.staged.length}</span> : null}
+            {groups.unstaged.length > 0 ? <span className="dsh-gp-chip unstaged">{t('changes.group.unstaged')} {groups.unstaged.length}</span> : null}
+            {groups.untracked.length > 0 ? <span className="dsh-gp-chip untracked">{t('changes.group.untracked')} {groups.untracked.length}</span> : null}
+            {changes.length === 0 ? <span className="dsh-gp-chip clean">{t('changes.clean')}</span> : null}
           </span>
         </div>
         {stashText !== '' ? <div className="dsh-gp-write-stash">{stashText}</div> : null}
         {changes.length > 0 ? (
           <div className="dsh-gp-changes">
-            <div className={`dsh-gp-changes-head${flashChange ? ' dsh-gp-flash' : ''}`}>
-              {t('changes.title')} ({changes.length})
-            </div>
-            <div className="dsh-gp-changes-list">
-              {changes.map((c) => {
-                const cls = classifyCode(c.code)
-                return (
-                  <div key={c.file} className="dsh-gp-changes-item">
-                    <span
-                      className={`dsh-gp-changes-code ${cls.staged ? ' staged' : ''} ${cls.untracked ? ' untracked' : ''}`}
-                      title={c.code}>
-                      {c.code}
-                    </span>
-                    <span className="dsh-gp-changes-file"
-                      onClick={() => void loadDiff(c.file)}
-                      title={t('changes.openDiff')}>
-                      {c.file}
-                    </span>
-                    <span style={{ marginLeft: 'auto' }}>
-                      {cls.staged ? (
-                        <button type="button" className="dsh-gp-btn dsh-gp-mini"
-                          onClick={() => void runStage('unstage', c.file)}
-                          title={t('changes.unstage')}>−</button>
-                      ) : (
-                        <button type="button" className="dsh-gp-btn dsh-gp-mini"
-                          onClick={() => void runStage('stage', c.file)}
-                          title={t('changes.stage')}>+</button>
-                      )}
-                    </span>
+            {([
+              ['staged', groups.staged],
+              ['unstaged', groups.unstaged],
+              ['untracked', groups.untracked],
+            ] as const).map(([kind, items]) => {
+              if (items.length === 0) return null
+              return (
+                <div key={kind} className="dsh-gp-changes-group">
+                  <div className={`dsh-gp-changes-head${flashChange ? ' dsh-gp-flash' : ''}`}>
+                    {t(`changes.group.${kind}`)} ({items.length})
                   </div>
-                )
-              })}
-            </div>
+                  <div className="dsh-gp-changes-list">
+                    {items.map((c) => (
+                      <div key={`${c.code}:${c.file}`} className="dsh-gp-changes-item">
+                        <span
+                          className={`dsh-gp-changes-code ${kind === 'staged' ? ' staged' : ''} ${kind === 'untracked' ? ' untracked' : ''}`}
+                          title={c.code}>
+                          {c.code.trim() || c.code}
+                        </span>
+                        <span className="dsh-gp-changes-file"
+                          onClick={() => void loadDiff(c.file)}
+                          title={t('changes.openDiff')}>
+                          {c.file}
+                        </span>
+                        <span style={{ marginLeft: 'auto' }}>
+                          {kind === 'staged' ? (
+                            <button type="button" className="dsh-gp-btn dsh-gp-mini"
+                              onClick={() => void runStage('unstage', c.file)}
+                              title={t('changes.unstage')}>−</button>
+                          ) : (
+                            <button type="button" className="dsh-gp-btn dsh-gp-mini"
+                              onClick={() => void runStage('stage', c.file)}
+                              title={t('changes.stage')}>+</button>
+                          )}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )
+            })}
             {diffState !== null ? (
               <div className="dsh-gp-changes-diff">
                 <div className="dsh-gp-changes-head">
@@ -1041,7 +1082,16 @@ export function GitPanel(props: { sessionPath: string; api: GitPanelApi }): Reac
                 ) : diffState.content === '' ? (
                   <div className="dsh-gp-changes-empty">{t('changes.empty')}</div>
                 ) : (
-                  <pre className="dsh-gp-changes-pre">{diffState.content.slice(0, 20000)}</pre>
+                  <pre className="dsh-gp-changes-pre">
+                    {diffState.content.slice(0, 20000).split('\n').map((line, i) => (
+                      <div key={i} className={
+                        line.startsWith('+') && !line.startsWith('+++') ? ' dsh-gp-diff-add'
+                        : line.startsWith('-') && !line.startsWith('---') ? ' dsh-gp-diff-del'
+                        : line.startsWith('@@') ? ' dsh-gp-diff-hunk'
+                        : ''
+                      }>{line || ' '}</div>
+                    ))}
+                  </pre>
                 )}
               </div>
             ) : null}
