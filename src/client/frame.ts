@@ -96,6 +96,9 @@ export function mountPanelColumn(
   column.style.display = 'flex'
   column.style.flexDirection = 'column'
   column.style.borderLeft = '1px solid var(--dsh-git-panel-border, rgba(128,128,128,0.25))'
+  // 必须显式指定网格位置：shell 的 frame 是自带自动流的 grid，只追加轨道而不指定
+  // 位置时，列会被挤到下一行（表现为左下角出现面板，右侧留一条空轨道）。
+  column.style.gridRow = '1'
   // 注意：列上不要设置 overflow:hidden —— 缩放手柄横跨左边沿，会被它裁剪掉
   //（且因此无法悬停）。
   frame.appendChild(column)
@@ -104,12 +107,18 @@ export function mountPanelColumn(
   /** 每次网格写入后都会被调用，让手柄跟随列边沿。 */
   let onGridApplied: (() => void) | undefined
 
+  /** 面板列始终是最后一条轨道，因此列号 = shell 轨道数 + 1。 */
+  const placeColumn = (shellTrackCount: number): void => {
+    column.style.gridColumn = String(shellTrackCount + 1)
+  }
+
   const applyGrid = (): void => {
     const inline = frame.style.gridTemplateColumns
     if (inline === '') return
     const tracks = parseGridTracks(inline)
     if (tracks.length === 3) {
       shellTracks = tracks
+      placeColumn(tracks.length)
       frame.style.gridTemplateColumns = `${tracks.join(' ')} ${width}px`
       onGridApplied?.()
       return
@@ -121,6 +130,7 @@ export function mountPanelColumn(
     // 未知状态——如果前三个 tracks 看起来像是 shell 的，就镜像它们。
     if (tracks.length > 3) {
       shellTracks = tracks.slice(0, 3)
+      placeColumn(shellTracks.length)
       frame.style.gridTemplateColumns = `${tracks.slice(0, 3).join(' ')} ${width}px`
       onGridApplied?.()
     }
